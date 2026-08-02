@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ## [Unreleased]
 
   ### Fixed
-  - **Note path respect**: `create_note` now respects forward-slash path separators in the note title, creating notes at nested directory locations instead of flattening all notes to the knowledge base root (e.g., `"Projects/Research/My Note"` creates `Projects/Research/My_Note.md` instead of `Projects_Research_My_Note.md`)
+  - **Filename space preservation**: `create_note` now preserves spaces in note filenames instead of replacing them with underscores (e.g., `"Quarterly Review"` creates `Quarterly Review.md`, not `Quarterly_Review.md`); only genuinely cross-platform-unsafe characters (`:`, `<`, `>`, `|`, `?`, `*`, `\`) are sanitized
+  - **Theme detection on cold start**: `detect_themes` and `rank_notes` now return computed results on cold server start when the graph has loaded nodes, without requiring a prior `reindex --force`; analytics are computed lazily on first access and cached for subsequent calls
+  - **Note path respect**: `create_note` now respects forward-slash path separators in the note title, creating notes at nested directory locations instead of flattening all notes to the knowledge base root (e.g., `"Projects/Research/My Note"` creates `Projects/Research/My Note.md` instead of `Projects_Research_My_Note.md`)
   - **Path traversal protection**: `create_note` rejects titles containing `..` path segments to prevent writes outside the knowledge base root
   - **Existing file protection**: `create_note` now errors when a note already exists at the target path instead of silently overwriting; callers must use `edit_note` to modify existing notes
   - **Cross-platform filename sanitization**: `create_note` now replaces problematic characters (`:`, `<`, `>`, `|`, `?`, `*`, `\`, control chars) with underscores in all path segments for Windows compatibility

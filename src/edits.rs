@@ -77,15 +77,18 @@ impl std::fmt::Display for NotePathError {
 impl std::error::Error for NotePathError {}
 
 /// Characters that are problematic on one or more platforms and should be
-/// replaced with underscores in filenames.
-const PROBLEMATIC_FILENAME_CHARS: &[char] = &[' ', ':', '<', '>', '|', '?', '*', '\\'];
+/// replaced with underscores in filenames. Spaces are NOT included — they
+/// are valid filename characters on macOS, Linux, and Windows.
+const PROBLEMATIC_FILENAME_CHARS: &[char] = &[':', '<', '>', '|', '?', '*', '\\'];
 
 /// Replace characters that are invalid or problematic in filenames across
 /// operating systems (Windows, macOS, Linux) with underscores.
 ///
-/// Replaced characters: space, `:`, `<`, `>`, `|`, `?`, `*`, `\`, and
+/// Replaced characters: `:`, `<`, `>`, `|`, `?`, `*`, `\`, and
 /// ASCII control characters (U+0000–U+001F). Forward slashes (`/`) are
 /// NOT replaced — they are handled as path separators by the caller.
+/// Spaces are preserved — they are valid filename characters on all
+/// supported platforms (macOS, Linux, Windows).
 fn sanitize_filename(segment: &str) -> String {
     segment
         .chars()
@@ -1157,7 +1160,7 @@ mod tests {
 
     #[test]
     fn test_sanitize_filename_spaces() {
-        assert_eq!(sanitize_filename("hello world"), "hello_world");
+        assert_eq!(sanitize_filename("hello world"), "hello world");
     }
 
     #[test]
@@ -1197,7 +1200,7 @@ mod tests {
 
     #[test]
     fn test_sanitize_filename_mixed() {
-        assert_eq!(sanitize_filename("a:b?c* d\\e<f>g|h"), "a_b_c__d_e_f_g_h");
+        assert_eq!(sanitize_filename("a:b?c* d\\e<f>g|h"), "a_b_c_ d_e_f_g_h");
     }
 
     #[test]
@@ -1205,6 +1208,10 @@ mod tests {
         assert_eq!(
             sanitize_filename("clean_filename-123"),
             "clean_filename-123"
+        );
+        assert_eq!(
+            sanitize_filename("clean filename 123"),
+            "clean filename 123"
         );
     }
 
@@ -1220,7 +1227,7 @@ mod tests {
     fn test_resolve_simple_title() {
         let tmp = TempDir::new().unwrap();
         let path = resolve_note_path("Simple Note", tmp.path()).unwrap();
-        assert_eq!(path, tmp.path().join("Simple_Note.md"));
+        assert_eq!(path, tmp.path().join("Simple Note.md"));
     }
 
     #[test]
@@ -1232,7 +1239,7 @@ mod tests {
             tmp.path()
                 .join("Projects")
                 .join("Research")
-                .join("Quarterly_Review.md")
+                .join("Quarterly Review.md")
         );
     }
 
@@ -1292,7 +1299,7 @@ mod tests {
     fn test_resolve_existing_file_error() {
         let tmp = TempDir::new().unwrap();
         // Create a file at the target path
-        std::fs::write(tmp.path().join("Existing_Note.md"), "content").unwrap();
+        std::fs::write(tmp.path().join("Existing Note.md"), "content").unwrap();
         let err = resolve_note_path("Existing Note", tmp.path()).unwrap_err();
         assert!(matches!(err, NotePathError::NoteAlreadyExists(_)));
     }
@@ -1301,7 +1308,7 @@ mod tests {
     fn test_resolve_directory_collision_error() {
         let tmp = TempDir::new().unwrap();
         // Create a directory at the target file path
-        std::fs::create_dir(tmp.path().join("Some_Dir.md")).unwrap();
+        std::fs::create_dir(tmp.path().join("Some Dir.md")).unwrap();
         let err = resolve_note_path("Some Dir", tmp.path()).unwrap_err();
         assert!(matches!(err, NotePathError::DirectoryCollision(_)));
     }
@@ -1315,7 +1322,7 @@ mod tests {
             tmp.path()
                 .join("Proj_cts")
                 .join("Res_arch")
-                .join("My_Note.md")
+                .join("My Note.md")
         );
     }
 }

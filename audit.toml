@@ -1,0 +1,12 @@
+# cargo-audit configuration
+# https://github.com/rustsec/rustsec/tree/main/cargo-audit
+
+# Unmaintained crate warnings for transitive dependencies that cannot be
+# resolved without major upstream version bumps. These are warnings (not
+# vulnerabilities or unsoundness issues) and do not affect security.
+[advisories]
+ignore = [
+    "RUSTSEC-2025-0119", # number_prefix unmaintained (transitive: indicatif → hf-hub → fastembed 4.x)
+    "RUSTSEC-2024-0436", # paste unmaintained (transitive: tokenizers/gemm/faer → turbovec 0.6)
+    "RUSTSEC-2023-0089", # atomic-polyfill unmaintained (transitive: heapless → postcard)
+]
