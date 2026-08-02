@@ -35,6 +35,138 @@ fn normalize_dashes(s: &str) -> String {
         .replace('\u{2015}', "-")
 }
 
+/// Errors that can occur when resolving a note title to a file path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotePathError {
+    /// The title is empty or consists only of path separators.
+    EmptyTitle,
+    /// The title ends with a path separator (`/`).
+    TrailingSeparator,
+    /// The title contains `..` path segments, which would escape the KB root.
+    PathTraversal,
+    /// A note file already exists at the resolved path.
+    NoteAlreadyExists(PathBuf),
+    /// A directory already exists at the resolved path.
+    DirectoryCollision(PathBuf),
+}
+
+impl std::fmt::Display for NotePathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotePathError::EmptyTitle => write!(f, "Title must not be empty"),
+            NotePathError::TrailingSeparator => {
+                write!(f, "Title must not end with a path separator")
+            }
+            NotePathError::PathTraversal => {
+                write!(f, "Title must not contain '..' path segments")
+            }
+            NotePathError::NoteAlreadyExists(path) => {
+                write!(
+                    f,
+                    "A note already exists at '{}'. Use edit_note to modify it.",
+                    path.display()
+                )
+            }
+            NotePathError::DirectoryCollision(path) => {
+                write!(f, "A directory already exists at '{}'", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for NotePathError {}
+
+/// Characters that are problematic on one or more platforms and should be
+/// replaced with underscores in filenames.
+const PROBLEMATIC_FILENAME_CHARS: &[char] = &[' ', ':', '<', '>', '|', '?', '*', '\\'];
+
+/// Replace characters that are invalid or problematic in filenames across
+/// operating systems (Windows, macOS, Linux) with underscores.
+///
+/// Replaced characters: space, `:`, `<`, `>`, `|`, `?`, `*`, `\`, and
+/// ASCII control characters (U+0000–U+001F). Forward slashes (`/`) are
+/// NOT replaced — they are handled as path separators by the caller.
+fn sanitize_filename(segment: &str) -> String {
+    segment
+        .chars()
+        .map(|c| {
+            if c.is_control() || PROBLEMATIC_FILENAME_CHARS.contains(&c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Resolve a note title (which may contain forward-slash path separators)
+/// into an absolute file path within the knowledge base root.
+///
+/// # Algorithm
+///
+/// 1. Reject empty titles.
+/// 2. Strip leading `/` so the path is relative to KB root.
+/// 3. Reject titles with a trailing `/`.
+/// 4. Split on `/` and reject any segment equal to `..` (path traversal).
+/// 5. Filter out empty segments (collapses consecutive separators).
+/// 6. Sanitize each segment for cross-platform filename safety.
+/// 7. Append `.md` to the leaf (last) segment.
+/// 8. Join segments into a relative path and prepend `kb_root`.
+/// 9. Reject if the resolved path already exists as a file or directory.
+fn resolve_note_path(title: &str, kb_root: &Path) -> Result<PathBuf, NotePathError> {
+    if title.is_empty() {
+        return Err(NotePathError::EmptyTitle);
+    }
+
+    // Strip leading separators so the path is relative to KB root
+    let stripped = title.trim_start_matches('/');
+
+    if stripped.is_empty() {
+        return Err(NotePathError::EmptyTitle);
+    }
+
+    // Reject trailing separator
+    if stripped.ends_with('/') {
+        return Err(NotePathError::TrailingSeparator);
+    }
+
+    // Split into segments, filter empty ones (collapses consecutive separators)
+    let segments: Vec<&str> = stripped.split('/').filter(|s| !s.is_empty()).collect();
+
+    if segments.is_empty() {
+        return Err(NotePathError::EmptyTitle);
+    }
+
+    // Reject path traversal: any segment that is exactly ".."
+    for seg in &segments {
+        if *seg == ".." {
+            return Err(NotePathError::PathTraversal);
+        }
+    }
+
+    // Sanitize each segment for cross-platform safety, then append .md to leaf
+    let mut sanitized: Vec<String> = segments.iter().map(|s| sanitize_filename(s)).collect();
+
+    // Append .md extension to the leaf segment
+    let leaf_idx = sanitized.len() - 1;
+    sanitized[leaf_idx].push_str(".md");
+
+    // Build relative path then join with kb_root
+    let relative: PathBuf = sanitized.iter().collect();
+    let absolute = kb_root.join(&relative);
+
+    // Check for collisions: existing file or directory at the target path
+    if absolute.exists() {
+        if absolute.is_dir() {
+            return Err(NotePathError::DirectoryCollision(absolute));
+        }
+        // It's a file — don't silently overwrite
+        return Err(NotePathError::NoteAlreadyExists(absolute));
+    }
+
+    Ok(absolute)
+}
+
 #[allow(dead_code)]
 pub struct EditManager {
     pub kb_root: PathBuf,
@@ -501,9 +633,10 @@ impl EditManager {
     }
 
     pub async fn create_note(&self, title: &str, content: &str) -> Result<PathBuf, std::io::Error> {
-        // Convert title to filename
-        let filename = title.replace([' ', '/'], "_") + ".md";
-        let file_path = self.kb_root.join(&filename);
+        // Resolve the title into a full file path, respecting forward-slash
+        // path separators for nested directory placement.
+        let file_path = resolve_note_path(title, &self.kb_root)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
 
         {
             let vault_lock = self.vault_state.lock().await;
@@ -1018,5 +1151,171 @@ mod tests {
         )
         .await
         .expect("Should also match heading with # prefix");
+    }
+
+    // ---- Unit tests for sanitize_filename ----
+
+    #[test]
+    fn test_sanitize_filename_spaces() {
+        assert_eq!(sanitize_filename("hello world"), "hello_world");
+    }
+
+    #[test]
+    fn test_sanitize_filename_colon() {
+        assert_eq!(sanitize_filename("Research:Q3"), "Research_Q3");
+    }
+
+    #[test]
+    fn test_sanitize_filename_angle_brackets() {
+        assert_eq!(sanitize_filename("a<b>c"), "a_b_c");
+    }
+
+    #[test]
+    fn test_sanitize_filename_pipe() {
+        assert_eq!(sanitize_filename("a|b"), "a_b");
+    }
+
+    #[test]
+    fn test_sanitize_filename_question_mark() {
+        assert_eq!(sanitize_filename("what?"), "what_");
+    }
+
+    #[test]
+    fn test_sanitize_filename_asterisk() {
+        assert_eq!(sanitize_filename("a*b"), "a_b");
+    }
+
+    #[test]
+    fn test_sanitize_filename_backslash() {
+        assert_eq!(sanitize_filename("a\\b"), "a_b");
+    }
+
+    #[test]
+    fn test_sanitize_filename_control_chars() {
+        assert_eq!(sanitize_filename("a\x00b\x01c"), "a_b_c");
+    }
+
+    #[test]
+    fn test_sanitize_filename_mixed() {
+        assert_eq!(sanitize_filename("a:b?c* d\\e<f>g|h"), "a_b_c__d_e_f_g_h");
+    }
+
+    #[test]
+    fn test_sanitize_filename_no_op_for_clean_input() {
+        assert_eq!(
+            sanitize_filename("clean_filename-123"),
+            "clean_filename-123"
+        );
+    }
+
+    #[test]
+    fn test_sanitize_filename_preserves_forward_slash() {
+        // Forward slashes are NOT sanitized — they are path separators
+        assert_eq!(sanitize_filename("a/b"), "a/b");
+    }
+
+    // ---- Unit tests for resolve_note_path ----
+
+    #[test]
+    fn test_resolve_simple_title() {
+        let tmp = TempDir::new().unwrap();
+        let path = resolve_note_path("Simple Note", tmp.path()).unwrap();
+        assert_eq!(path, tmp.path().join("Simple_Note.md"));
+    }
+
+    #[test]
+    fn test_resolve_nested_path() {
+        let tmp = TempDir::new().unwrap();
+        let path = resolve_note_path("Projects/Research/Quarterly Review", tmp.path()).unwrap();
+        assert_eq!(
+            path,
+            tmp.path()
+                .join("Projects")
+                .join("Research")
+                .join("Quarterly_Review.md")
+        );
+    }
+
+    #[test]
+    fn test_resolve_leading_slash_stripped() {
+        let tmp = TempDir::new().unwrap();
+        let path = resolve_note_path("/Projects/Note", tmp.path()).unwrap();
+        assert_eq!(path, tmp.path().join("Projects").join("Note.md"));
+    }
+
+    #[test]
+    fn test_resolve_consecutive_separators_collapsed() {
+        let tmp = TempDir::new().unwrap();
+        let path = resolve_note_path("Projects//Research///Note", tmp.path()).unwrap();
+        assert_eq!(
+            path,
+            tmp.path().join("Projects").join("Research").join("Note.md")
+        );
+    }
+
+    #[test]
+    fn test_resolve_trailing_separator_error() {
+        let tmp = TempDir::new().unwrap();
+        let err = resolve_note_path("Projects/Research/", tmp.path()).unwrap_err();
+        assert_eq!(err, NotePathError::TrailingSeparator);
+    }
+
+    #[test]
+    fn test_resolve_path_traversal_error() {
+        let tmp = TempDir::new().unwrap();
+        let err = resolve_note_path("../../etc/passwd", tmp.path()).unwrap_err();
+        assert_eq!(err, NotePathError::PathTraversal);
+    }
+
+    #[test]
+    fn test_resolve_path_traversal_mid_segment_error() {
+        let tmp = TempDir::new().unwrap();
+        let err = resolve_note_path("Projects/../Secret", tmp.path()).unwrap_err();
+        assert_eq!(err, NotePathError::PathTraversal);
+    }
+
+    #[test]
+    fn test_resolve_empty_title_error() {
+        let tmp = TempDir::new().unwrap();
+        let err = resolve_note_path("", tmp.path()).unwrap_err();
+        assert_eq!(err, NotePathError::EmptyTitle);
+    }
+
+    #[test]
+    fn test_resolve_separator_only_error() {
+        let tmp = TempDir::new().unwrap();
+        let err = resolve_note_path("///", tmp.path()).unwrap_err();
+        assert_eq!(err, NotePathError::EmptyTitle);
+    }
+
+    #[test]
+    fn test_resolve_existing_file_error() {
+        let tmp = TempDir::new().unwrap();
+        // Create a file at the target path
+        std::fs::write(tmp.path().join("Existing_Note.md"), "content").unwrap();
+        let err = resolve_note_path("Existing Note", tmp.path()).unwrap_err();
+        assert!(matches!(err, NotePathError::NoteAlreadyExists(_)));
+    }
+
+    #[test]
+    fn test_resolve_directory_collision_error() {
+        let tmp = TempDir::new().unwrap();
+        // Create a directory at the target file path
+        std::fs::create_dir(tmp.path().join("Some_Dir.md")).unwrap();
+        let err = resolve_note_path("Some Dir", tmp.path()).unwrap_err();
+        assert!(matches!(err, NotePathError::DirectoryCollision(_)));
+    }
+
+    #[test]
+    fn test_resolve_sanitizes_problematic_chars_in_segments() {
+        let tmp = TempDir::new().unwrap();
+        let path = resolve_note_path("Proj:cts/Res?arch/My Note", tmp.path()).unwrap();
+        assert_eq!(
+            path,
+            tmp.path()
+                .join("Proj_cts")
+                .join("Res_arch")
+                .join("My_Note.md")
+        );
     }
 }

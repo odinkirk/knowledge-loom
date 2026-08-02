@@ -169,8 +169,8 @@ impl LoomServer {
             },
             ToolDef {
                 name: "create_note",
-                description: "Create note from title and content",
-                schema: json!({"type":"object","properties":{"title":{"type":"string"},"content":{"type":"string"}},"required":["title","content"]}),
+                description: "Create note from title and content. The title may contain forward-slash path separators to specify a nested directory location within the knowledge base (e.g., \"Projects/Research/My Note\" creates the file at Projects/Research/My_Note.md). Returns the full path of the created note.",
+                schema: json!({"type":"object","properties":{"title":{"type":"string","description":"Note title. May contain forward-slash path separators for nested placement. Spaces and special characters in the filename are replaced with underscores. Must not contain '..' segments or trailing slashes."},"content":{"type":"string","description":"Markdown content for the note."}},"required":["title","content"]}),
             },
             ToolDef {
                 name: "edit_note",

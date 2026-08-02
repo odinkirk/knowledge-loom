@@ -630,3 +630,313 @@ async fn test_edit_note_propagates_reindex_errors() {
         "edit_note should succeed when re-indexing succeeds"
     );
 }
+
+// ---- US1: Create Note at Nested Path ----
+
+#[tokio::test]
+async fn test_create_note_nested_path() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Projects/Research/Quarterly Review", "content": "Q3 results"}),
+        )
+        .await;
+    assert!(
+        result.is_ok(),
+        "create_note with nested path should succeed: {:?}",
+        result
+    );
+    let path_str = result.unwrap();
+    assert!(
+        path_str.contains("Projects/Research/Quarterly_Review.md"),
+        "Returned path should contain nested location, got: {}",
+        path_str
+    );
+    // Verify the file exists at the nested location
+    let nested = tmp
+        .path()
+        .join("Projects")
+        .join("Research")
+        .join("Quarterly_Review.md");
+    assert!(
+        nested.exists(),
+        "File should exist at nested path: {:?}",
+        nested
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_nested_intermediate_dirs_created() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "A/B/C/Deep Note", "content": "deep content"}),
+        )
+        .await;
+    assert!(result.is_ok());
+    // Verify all intermediate directories were created
+    assert!(tmp.path().join("A").is_dir());
+    assert!(tmp.path().join("A").join("B").is_dir());
+    assert!(tmp.path().join("A").join("B").join("C").is_dir());
+    assert!(tmp
+        .path()
+        .join("A")
+        .join("B")
+        .join("C")
+        .join("Deep_Note.md")
+        .is_file());
+}
+
+#[tokio::test]
+async fn test_create_note_simple_title_backward_compat() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Simple Note", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_ok());
+    // File should be at root, same as old behavior
+    assert!(tmp.path().join("Simple_Note.md").exists());
+    // File should NOT be at a flattened path
+    assert!(!tmp.path().join("Simple_Note.md").is_dir());
+}
+
+#[tokio::test]
+async fn test_create_note_returns_full_path() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Projects/My Note", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_ok());
+    let path_str = result.unwrap();
+    assert!(
+        path_str.ends_with("Projects/My_Note.md"),
+        "Returned path should end with nested path including .md, got: {}",
+        path_str
+    );
+}
+
+// ---- US2: Reindex After Nested Note Creation ----
+
+#[tokio::test]
+async fn test_nested_note_searchable_after_creation() {
+    use std::env;
+    let tmp = tempfile::tempdir().unwrap();
+    env::set_var("KB_ROOT", tmp.path().to_str().unwrap());
+    let server = LoomServer::new(tmp.path().to_str().unwrap()).await;
+
+    // Create a nested note with unique content
+    let _ = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Projects/Research/Findings", "content": "pathfindermarker123"}),
+        )
+        .await;
+
+    // Search for the unique content — should find it immediately
+    let result = server
+        .dispatch_tool(
+            "search",
+            &serde_json::json!({"query": "pathfindermarker123", "top_k": 5}),
+        )
+        .await;
+
+    let text = result.unwrap_or_default();
+    assert!(
+        text.contains("pathfindermarker123"),
+        "search should find nested note content, got: {}",
+        text
+    );
+}
+
+#[tokio::test]
+async fn test_nested_note_included_in_full_reindex() {
+    use std::env;
+    let tmp = tempfile::tempdir().unwrap();
+    env::set_var("KB_ROOT", tmp.path().to_str().unwrap());
+
+    // Create a nested note manually (bypassing create_note to test reindex independently)
+    let nested_dir = tmp.path().join("Docs").join("Notes");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    std::fs::write(
+        nested_dir.join("Reindex_Test.md"),
+        "# Reindex Test\nreindexmarker456",
+    )
+    .unwrap();
+
+    let server = LoomServer::new(tmp.path().to_str().unwrap()).await;
+
+    // Trigger a full reindex
+    let reindex_result = server
+        .dispatch_tool("reindex", &serde_json::json!({}))
+        .await;
+    assert!(reindex_result.is_ok(), "reindex should succeed");
+
+    // Search should find the nested note
+    let search_result = server
+        .dispatch_tool(
+            "search",
+            &serde_json::json!({"query": "reindexmarker456", "top_k": 5}),
+        )
+        .await;
+
+    let text = search_result.unwrap_or_default();
+    assert!(
+        text.contains("reindexmarker456"),
+        "search should find nested note after full reindex, got: {}",
+        text
+    );
+}
+
+// ---- US3: Error Handling for Invalid Paths ----
+
+#[tokio::test]
+async fn test_create_note_empty_title_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_err(), "empty title should error");
+    let err = result.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("empty"),
+        "error should mention 'empty', got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_separator_only_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "///", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_err(), "separator-only title should error");
+    let err = result.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("empty"),
+        "error should mention 'empty', got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_trailing_separator_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Projects/Research/", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_err(), "trailing separator should error");
+    let err = result.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("trailing") || err.to_lowercase().contains("separator"),
+        "error should mention 'trailing' or 'separator', got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_path_traversal_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "../../etc/passwd", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_err(), "path traversal should error");
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("..") || err.to_lowercase().contains("traversal"),
+        "error should mention '..' or 'traversal', got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_existing_file_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+
+    // Create a note first
+    let first = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Existing Note", "content": "original"}),
+        )
+        .await;
+    assert!(first.is_ok());
+
+    // Try to create the same note again — should error
+    let second = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Existing Note", "content": "new content"}),
+        )
+        .await;
+    assert!(second.is_err(), "creating duplicate note should error");
+    let err = second.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("already exists") || err.to_lowercase().contains("edit_note"),
+        "error should mention 'already exists' or 'edit_note', got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_create_note_directory_collision_error() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let server = LoomServer::new(root).await;
+
+    // Create a directory at the path that create_note would use for "Some Dir"
+    // The resolved path would be "Some_Dir.md" — create a directory with that name
+    std::fs::create_dir(tmp.path().join("Some_Dir.md")).unwrap();
+
+    let result = server
+        .dispatch_tool(
+            "create_note",
+            &serde_json::json!({"title": "Some Dir", "content": "content"}),
+        )
+        .await;
+    assert!(result.is_err(), "directory collision should error");
+    let err = result.unwrap_err();
+    assert!(
+        err.to_lowercase().contains("directory"),
+        "error should mention 'directory', got: {}",
+        err
+    );
+}
