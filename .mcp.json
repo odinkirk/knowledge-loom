@@ -13,7 +13,7 @@
     "loom": {
       "command": "/Users/odinkirk/git/knowledge-loom/.loom/bin/loom",
       "env": {
-        "KB_ROOT": "/Users/odinkirk/git/knowledge-loom"
+        "KB_ROOT": "/Users/odinkirk/Library/CloudStorage/GoogleDrive-odinkirk@gmail.com/My Drive/Obsidian Sync"
       }
     }
   }

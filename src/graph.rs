@@ -492,21 +492,43 @@ impl GraphState {
             .collect()
     }
 
+    /// Return cached PageRank and community data, computing on demand if the
+    /// cache is empty and the graph has loaded nodes.
+    ///
+    /// When the cache is `None` (e.g., after a cold server start or after
+    /// `update_file` invalidation), this method lazily computes both PageRank
+    /// and communities by calling `self.pagerank()` and
+    /// `self.detect_communities()`, stores the results in the cache, and
+    /// returns them.
+    ///
+    /// When the graph has zero nodes (empty vault or no `graph.bin`), both
+    /// computations return empty results, which is correct behavior.
+    ///
+    /// The cache mutexes are released before calling `pagerank()` and
+    /// `detect_communities()` to avoid deadlock — those methods lock
+    /// `self.graph` and `self.node_map`, which are separate mutexes.
     pub async fn get_cached_analytics(
         &self,
     ) -> (HashMap<String, f64>, HashMap<String, Vec<String>>) {
-        let pagerank = self
-            .cached_pagerank
-            .lock()
-            .await
-            .clone()
-            .unwrap_or_default();
-        let communities = self
-            .cached_communities
-            .lock()
-            .await
-            .clone()
-            .unwrap_or_default();
-        (pagerank, communities)
+        // Check pagerank cache — clone if Some, otherwise mark for computation
+        let pr_cached = self.cached_pagerank.lock().await.clone();
+
+        // Check communities cache — clone if Some, otherwise mark for computation
+        let comm_cached = self.cached_communities.lock().await.clone();
+
+        match (pr_cached, comm_cached) {
+            (Some(pr), Some(comm)) => (pr, comm),
+            _ => {
+                // At least one cache is None — compute both
+                let pr = self.pagerank(0.85, 100).await;
+                let comm = self.detect_communities().await;
+
+                // Store results back into cache
+                *self.cached_pagerank.lock().await = Some(pr.clone());
+                *self.cached_communities.lock().await = Some(comm.clone());
+
+                (pr, comm)
+            }
+        }
     }
 }
