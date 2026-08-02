@@ -32,7 +32,7 @@ impl GraphState {
         let (graph, node_map) = if graph_path.exists() {
             match std::fs::read(&graph_path) {
                 Ok(data) => {
-                    if let Ok(graph_data) = bincode::deserialize::<GraphData>(&data) {
+                    if let Ok(graph_data) = postcard::from_bytes::<GraphData>(&data) {
                         // Reconstruct graph from data
                         let mut g = DiGraph::new();
                         let mut nm = HashMap::new();
@@ -286,7 +286,7 @@ impl GraphState {
 
         let graph_data = GraphData { nodes, edges };
 
-        let data = bincode::serialize(&graph_data).map_err(std::io::Error::other)?;
+        let data = postcard::to_stdvec(&graph_data).map_err(std::io::Error::other)?;
         std::fs::write(graph_path, data)
     }
 

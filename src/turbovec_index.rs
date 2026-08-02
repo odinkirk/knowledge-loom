@@ -28,7 +28,7 @@ pub enum TurbovecError {
     Io(#[from] std::io::Error),
 
     #[error("Serialization error: {0}")]
-    Serialization(#[from] bincode::Error),
+    Serialization(#[from] postcard::Error),
 
     #[error("Embedding error: {0}")]
     Embed(String),
@@ -318,7 +318,7 @@ impl TurbovecIndex {
         }
 
         let meta_bytes = std::fs::read(meta_path)?;
-        let metadata: HashMap<u64, ChunkMetadata> = bincode::deserialize(&meta_bytes)?;
+        let metadata: HashMap<u64, ChunkMetadata> = postcard::from_bytes(&meta_bytes)?;
 
         Ok((index, metadata))
     }
@@ -676,7 +676,7 @@ impl TurbovecIndex {
             .write(index_path_str)
             .map_err(|e| TurbovecError::Io(std::io::Error::other(e)))?;
 
-        let meta_bytes = bincode::serialize(&*meta_lock)?;
+        let meta_bytes = postcard::to_stdvec(&*meta_lock)?;
         std::fs::write(&meta_tmp, &meta_bytes)?;
 
         let config = IndexConfig {
@@ -685,7 +685,7 @@ impl TurbovecIndex {
             version: INDEX_VERSION,
             chunk_count: meta_lock.len() as u64,
         };
-        let config_bytes = bincode::serialize(&config)?;
+        let config_bytes = postcard::to_stdvec(&config)?;
         std::fs::write(&config_tmp, &config_bytes)?;
 
         // Atomic rename: either old files stay, or new files land — no partial state
